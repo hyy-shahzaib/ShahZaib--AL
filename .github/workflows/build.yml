@@ -180,7 +180,7 @@ jobs:
                   p.y = 300;
                   bubble.setOnClickListener(v -> {
                       Intent i = new Intent(this, MainActivity.class);
-                      i.addFlags(Intent.FLAG_NEW_TASK);
+                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                       i.putExtra("listen", true);
                       startActivity(i);
                   });
