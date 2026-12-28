@@ -1,0 +1,505 @@
+name: Build ShahZaib AI APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+      - name: Make ShahZaib AI project
+        run: |
+          mkdir -p app/src/main/java/com/shahzaib/ai
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "ShahZaibAI"
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.shahzaib.ai'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.shahzaib.ai'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+              <uses-permission android:name="android.permission.CALL_PHONE"/>
+              <uses-permission android:name="android.permission.CAMERA"/>
+              <uses-permission android:name="android.permission.FLASHLIGHT"/>
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
+              <queries>
+                  <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+              </queries>
+              <application android:label="ShahZaib AI" android:usesCleartextTraffic="true" android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".ControlService" android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+                      <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_config"/>
+                  </service>
+                  <service android:name=".NotifService" android:exported="false" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                      <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+                  </service>
+                  <service android:name=".BubbleService" android:exported="false"/>
+              </application>
+          </manifest>
+          EOF
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/accessibility_config.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowContentChanged|typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
+              android:canRetrieveWindowContent="true"
+              android:canPerformGestures="true"
+              android:notificationTimeout="100"/>
+          EOF
+          cat > app/src/main/java/com/shahzaib/ai/ControlService.java <<'EOF'
+          package com.shahzaib.ai;
+          import android.accessibilityservice.AccessibilityService;
+          import android.os.Bundle;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+          import java.util.List;
+          public class ControlService extends AccessibilityService {
+              public static ControlService instance;
+              public static String lastScreenText = "";
+              @Override public void onServiceConnected() { instance = this; }
+              @Override public void onAccessibilityEvent(AccessibilityEvent e) {
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root != null) {
+                      StringBuilder sb = new StringBuilder();
+                      collect(root, sb);
+                      if (sb.length() > 0) lastScreenText = sb.toString();
+                  }
+              }
+              private void collect(AccessibilityNodeInfo n, StringBuilder sb) {
+                  if (n == null) return;
+                  if (n.getText() != null) sb.append(n.getText()).append("\n");
+                  if (n.getContentDescription() != null) sb.append(n.getContentDescription()).append("\n");
+                  for (int i = 0; i < n.getChildCount(); i++) collect(n.getChild(i), sb);
+              }
+              public boolean tapText(String text) {
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root == null) return false;
+                  List<AccessibilityNodeInfo> list = root.findAccessibilityNodeInfosByText(text);
+                  for (AccessibilityNodeInfo n : list) {
+                      AccessibilityNodeInfo cur = n;
+                      while (cur != null) {
+                          if (cur.isClickable()) return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                          cur = cur.getParent();
+                      }
+                  }
+                  return false;
+              }
+              public boolean typeText(String text) {
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root == null) return false;
+                  AccessibilityNodeInfo focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                  if (focus == null) return false;
+                  Bundle b = new Bundle();
+                  b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+                  return focus.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+              }
+              @Override public void onInterrupt() {}
+          }
+          EOF
+          cat > app/src/main/java/com/shahzaib/ai/NotifService.java <<'EOF'
+          package com.shahzaib.ai;
+          import android.service.notification.NotificationListenerService;
+          import android.service.notification.StatusBarNotification;
+          import android.os.Bundle;
+          public class NotifService extends NotificationListenerService {
+              public static String lastNotification = "Koi notification nahi aaya";
+              @Override public void onNotificationPosted(StatusBarNotification sbn) {
+                  try {
+                      Bundle ex = sbn.getNotification().extras;
+                      String title = String.valueOf(ex.getCharSequence("android.title"));
+                      String text = String.valueOf(ex.getCharSequence("android.text"));
+                      lastNotification = title + ": " + text;
+                  } catch (Exception ignored) {}
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/shahzaib/ai/BubbleService.java <<'EOF'
+          package com.shahzaib.ai;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.graphics.PixelFormat;
+          import android.os.IBinder;
+          import android.view.Gravity;
+          import android.view.WindowManager;
+          import android.widget.Button;
+          public class BubbleService extends Service {
+              private WindowManager wm;
+              private Button bubble;
+              @Override public IBinder onBind(Intent i) { return null; }
+              @Override public int onStartCommand(Intent intent, int flags, int startId) {
+                  if (bubble != null) return START_STICKY;
+                  wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                  bubble = new Button(this);
+                  bubble.setText("S");
+                  bubble.setTextColor(Color.WHITE);
+                  bubble.setBackgroundColor(Color.rgb(0, 120, 200));
+                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                      140, 140,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                      PixelFormat.TRANSLUCENT);
+                  p.gravity = Gravity.TOP | Gravity.END;
+                  p.y = 300;
+                  bubble.setOnClickListener(v -> {
+                      Intent i = new Intent(this, MainActivity.class);
+                      i.addFlags(Intent.FLAG_NEW_TASK);
+                      i.putExtra("listen", true);
+                      startActivity(i);
+                  });
+                  try { wm.addView(bubble, p); } catch (Exception ignored) {}
+                  return START_STICKY;
+              }
+              @Override public void onDestroy() {
+                  if (bubble != null && wm != null) { try { wm.removeView(bubble); } catch (Exception ignored) {} }
+                  super.onDestroy();
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/shahzaib/ai/MainActivity.java <<'EOF'
+          package com.shahzaib.ai;
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.*;
+          import android.content.pm.*;
+          import android.graphics.Color;
+          import android.hardware.camera2.CameraManager;
+          import android.media.AudioManager;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.*;
+          import android.speech.*;
+          import android.speech.tts.TextToSpeech;
+          import android.view.View;
+          import android.widget.*;
+          import org.json.*;
+          import java.io.*;
+          import java.net.*;
+          import java.nio.charset.StandardCharsets;
+          import java.text.SimpleDateFormat;
+          import java.util.*;
+          public class MainActivity extends Activity {
+              private TextView chat;
+              private EditText input, apiKey, model;
+              private TextToSpeech tts;
+              private SpeechRecognizer recognizer;
+              private SharedPreferences prefs;
+              private boolean torchOn = false;
+              private String history = "";
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  prefs = getSharedPreferences("shahzaib", MODE_PRIVATE);
+                  requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE, Manifest.permission.CAMERA, Manifest.permission.POST_NOTIFICATIONS}, 1);
+                  ScrollView scroll = new ScrollView(this);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(40, 40, 40, 40);
+                  root.setBackgroundColor(Color.rgb(5, 10, 25));
+                  scroll.addView(root);
+                  TextView title = new TextView(this);
+                  title.setText("SHAHZAIB AI");
+                  title.setTextColor(Color.CYAN);
+                  title.setTextSize(30);
+                  root.addView(title);
+                  TextView sub = new TextView(this);
+                  sub.setText("Tumhara dost, tumhara Jarvis");
+                  sub.setTextColor(Color.LTGRAY);
+                  root.addView(sub);
+                  apiKey = new EditText(this);
+                  apiKey.setHint("Gemini API key yahan dalo");
+                  apiKey.setText(prefs.getString("key", ""));
+                  apiKey.setTextColor(Color.WHITE);
+                  apiKey.setHintTextColor(Color.GRAY);
+                  root.addView(apiKey);
+                  model = new EditText(this);
+                  model.setHint("Model");
+                  model.setText(prefs.getString("model", "gemini-2.5-flash"));
+                  model.setTextColor(Color.WHITE);
+                  model.setHintTextColor(Color.GRAY);
+                  root.addView(model);
+                  Button save = btn("API Key Save Karo");
+                  save.setOnClickListener(v -> {
+                      prefs.edit().putString("key", apiKey.getText().toString().trim())
+                          .putString("model", model.getText().toString().trim()).apply();
+                      say("Save ho gaya dost");
+                  });
+                  root.addView(save);
+                  chat = new TextView(this);
+                  chat.setTextColor(Color.WHITE);
+                  chat.setTextSize(16);
+                  chat.setText("ShahZaib: Salam dost, main hazir hoon. Mic dabao ya likh kar bhejo.\n");
+                  root.addView(chat);
+                  input = new EditText(this);
+                  input.setHint("Yahan likho, maslan: YouTube kholo aur gana chalao");
+                  input.setTextColor(Color.WHITE);
+                  input.setHintTextColor(Color.GRAY);
+                  root.addView(input);
+                  Button send = btn("Bhejo");
+                  send.setOnClickListener(v -> { handle(input.getText().toString()); input.setText(""); });
+                  root.addView(send);
+                  Button mic = btn("🎤 Bolo");
+                  mic.setOnClickListener(v -> listen());
+                  root.addView(mic);
+                  Button acc = btn("1. Screen Control ON Karo (Accessibility)");
+                  acc.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+                  root.addView(acc);
+                  Button notif = btn("2. Notification Parhna ON Karo");
+                  notif.setOnClickListener(v -> startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")));
+                  root.addView(notif);
+                  Button bubble = btn("3. Floating Bubble ON Karo");
+                  bubble.setOnClickListener(v -> {
+                      if (Settings.canDrawOverlays(this)) startService(new Intent(this, BubbleService.class));
+                      else startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                  });
+                  root.addView(bubble);
+                  setContentView(scroll);
+                  tts = new TextToSpeech(this, status -> {
+                      if (status == TextToSpeech.SUCCESS) {
+                          tts.setLanguage(new Locale("ur", "PK"));
+                          tts.setPitch(0.85f);
+                          tts.setSpeechRate(1.0f);
+                      }
+                  });
+                  if (getIntent().getBooleanExtra("listen", false)) new Handler().postDelayed(this::listen, 800);
+              }
+              private Button btn(String t) {
+                  Button b = new Button(this);
+                  b.setText(t);
+                  return b;
+              }
+              private void say(String text) {
+                  chat.append("\nShahZaib: " + text + "\n");
+                  history += "ShahZaib: " + text + "\n";
+                  if (tts != null) tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "s");
+              }
+              private void listen() {
+                  if (!SpeechRecognizer.isRecognitionAvailable(this)) { say("Is mobile me voice recognition nahi hai dost"); return; }
+                  if (recognizer != null) recognizer.destroy();
+                  recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+                  recognizer.setRecognitionListener(new RecognitionListener() {
+                      public void onReadyForSpeech(Bundle p) { say("Sun raha hoon, bolo"); }
+                      public void onBeginningOfSpeech() {}
+                      public void onRmsChanged(float v) {}
+                      public void onBufferReceived(byte[] b) {}
+                      public void onEndOfSpeech() {}
+                      public void onError(int e) { say("Awaz samajh nahi aayi, dobara bolo"); }
+                      public void onResults(Bundle r) {
+                          ArrayList<String> list = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                          if (list != null && !list.isEmpty()) handle(list.get(0));
+                      }
+                      public void onPartialResults(Bundle r) {}
+                      public void onEvent(int t, Bundle p) {}
+                  });
+                  Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ur-PK");
+                  recognizer.startListening(i);
+              }
+              private void handle(String raw) {
+                  String text = raw.trim();
+                  if (text.isEmpty()) return;
+                  chat.append("\nTum: " + text + "\n");
+                  history += "User: " + text + "\n";
+                  String t = text.toLowerCase();
+                  try {
+                      if (t.contains("torch") || t.contains("flashlight") || t.contains("ٹارچ")) { torch(t.contains("band") || t.contains("off")); return; }
+                      if (t.contains("volume") || t.contains("awaz barhao") || t.contains("awaz kam")) { volume(t.contains("kam") || t.contains("down")); return; }
+                      if (t.contains("brightness")) { brightness(t.contains("kam")); return; }
+                      if (t.contains("youtube") || t.contains("یوٹیوب")) {
+                          String q = text.replaceAll("(?i)youtube|kholo|chalao|par|search|karo", "").trim();
+                          openUrl("https://www.youtube.com/results?search_query=" + URLEncoder.encode(q.isEmpty() ? "gana" : q, "UTF-8"));
+                          say("YouTube khol diya" + (q.isEmpty() ? "" : ", " + q + " search kar diya"));
+                          return;
+                      }
+                      if (t.startsWith("google") || t.contains("google par")) {
+                          String q = text.replaceAll("(?i)google|par|search|karo", "").trim();
+                          openUrl("https://www.google.com/search?q=" + URLEncoder.encode(q, "UTF-8"));
+                          say("Google par search kar diya");
+                          return;
+                      }
+                      if (t.contains("whatsapp")) {
+                          String msg = text.replaceAll("(?i)whatsapp|kholo|par|message|bhejo|likho", "").trim();
+                          openUrl("https://wa.me/?text=" + URLEncoder.encode(msg, "UTF-8"));
+                          say("WhatsApp khol diya, bhejne se pehle tum khud dekh lo");
+                          return;
+                      }
+                      if (t.contains("call") || t.contains("کال")) {
+                          String num = text.replaceAll("[^0-9+]", "");
+                          if (num.length() >= 7) {
+                              startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + num)));
+                              say("Number mila diya hai, call wala button tum dabao");
+                          } else say("Number bolo dost, naam se call abhi nahi hoti");
+                          return;
+                      }
+                      if (t.contains("camera") || t.contains("کیمرہ")) {
+                          startActivity(new Intent(MediaStore.ACTION_IMAGE_CAPTURE));
+                          say("Camera khol diya");
+                          return;
+                      }
+                      if (t.contains("alarm") || t.contains("الارم")) {
+                          startActivity(new Intent(AlarmClock.ACTION_SET_ALARM));
+                          say("Alarm wali screen khol di, time set kar lo");
+                          return;
+                      }
+                      if (t.contains("wifi") || t.contains("bluetooth") || t.contains("mobile data")) {
+                          startActivity(new Intent(Settings.ACTION_SETTINGS));
+                          say("Android mujhe ye khud on off nahi karne deta, settings khol di hain");
+                          return;
+                      }
+                      if (t.equals("back") || t.contains("wapas jao")) { global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK); return; }
+                      if (t.equals("home") || t.contains("home jao")) { global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME); return; }
+                      if (t.contains("screen parho") || t.contains("screen par kya")) {
+                          say(ControlService.lastScreenText.isEmpty() ? "Pehle Accessibility ON karo dost" : ControlService.lastScreenText.substring(0, Math.min(500, ControlService.lastScreenText.length())));
+                          return;
+                      }
+                      if (t.contains("notification")) { say(NotifService.lastNotification); return; }
+                      if (t.contains("battery")) {
+                          Intent bi = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                          int level = bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                          say("Battery " + level + " percent hai");
+                          return;
+                      }
+                      if (t.contains("time") || t.contains("waqt") || t.contains("وقت")) {
+                          say("Abhi " + new SimpleDateFormat("hh:mm a", Locale.US).format(new Date()) + " hue hain");
+                          return;
+                      }
+                      if (t.contains("kholo") || t.contains("open") || t.contains("کھولو")) {
+                          String name = text.replaceAll("(?i)kholo|open|karo|app", "").trim();
+                          if (openApp(name)) { say(name + " khol diya"); return; }
+                          say(name + " naam ki app nahi mili dost");
+                          return;
+                      }
+                      if (t.contains("click") || t.contains("tap")) {
+                          String name = text.replaceAll("(?i)click|tap|par|karo", "").trim();
+                          if (ControlService.instance != null && ControlService.instance.tapText(name)) say("Click kar diya");
+                          else say("Wo cheez screen par nahi mili, ya Accessibility ON nahi hai");
+                          return;
+                      }
+                  } catch (Exception e) {
+                      say("Ye kaam nahi ho saka dost: " + e.getMessage());
+                      return;
+                  }
+                  askGemini(text);
+              }
+              private void global(int action) {
+                  if (ControlService.instance != null) { ControlService.instance.performGlobalAction(action); say("Ho gaya"); }
+                  else say("Pehle Accessibility ON karo dost");
+              }
+              private void torch(boolean off) throws Exception {
+                  CameraManager cm = (CameraManager) getSystemService(CAMERA_SERVICE);
+                  String id = cm.getCameraIdList()[0];
+                  torchOn = !off;
+                  cm.setTorchMode(id, torchOn);
+                  say(torchOn ? "Torch on kar di" : "Torch band kar di");
+              }
+              private void volume(boolean down) {
+                  AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                  am.adjustStreamVolume(AudioManager.STREAM_MUSIC, down ? AudioManager.ADJUST_LOWER : AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+                  say(down ? "Awaz kam kar di" : "Awaz barha di");
+              }
+              private void brightness(boolean down) {
+                  if (!Settings.System.canWrite(this)) {
+                      startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + getPackageName())));
+                      say("Pehle ye permission do dost");
+                      return;
+                  }
+                  int cur = Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128);
+                  int next = Math.max(10, Math.min(255, cur + (down ? -50 : 50)));
+                  Settings.System.putInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, next);
+                  say("Brightness " + (down ? "kam" : "zyada") + " kar di");
+              }
+              private void openUrl(String url) {
+                  startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+              }
+              private boolean openApp(String name) {
+                  PackageManager pm = getPackageManager();
+                  Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  for (ResolveInfo ri : pm.queryIntentActivities(main, 0)) {
+                      String label = ri.loadLabel(pm).toString();
+                      if (label.toLowerCase().contains(name.toLowerCase())) {
+                          Intent i = pm.getLaunchIntentForPackage(ri.activityInfo.packageName);
+                          if (i != null) { startActivity(i); return true; }
+                      }
+                  }
+                  return false;
+              }
+              private void askGemini(String text) {
+                  String key = prefs.getString("key", "");
+                  if (key.isEmpty()) { say("Dost, pehle upar Gemini API key dalo, phir main baat bhi karunga aur sawalon ke jawab bhi dunga"); return; }
+                  say("Soch raha hoon...");
+                  new Thread(() -> {
+                      try {
+                          String m = prefs.getString("model", "gemini-2.5-flash");
+                          URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + m + ":generateContent?key=" + key);
+                          HttpURLConnection c = (HttpURLConnection) url.openConnection();
+                          c.setRequestMethod("POST");
+                          c.setRequestProperty("Content-Type", "application/json");
+                          c.setDoOutput(true);
+                          String prompt = "Tum ShahZaib AI ho, user ke male dost jaisay. Roman Urdu me chhota, dostana jawab do, robot jaisay nahi. Pichli baat: " + history + " User: " + text;
+                          JSONObject body = new JSONObject();
+                          JSONArray parts = new JSONArray().put(new JSONObject().put("text", prompt));
+                          body.put("contents", new JSONArray().put(new JSONObject().put("parts", parts)));
+                          OutputStream os = c.getOutputStream();
+                          os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                          os.close();
+                          InputStream is = c.getResponseCode() < 400 ? c.getInputStream() : c.getErrorStream();
+                          String resp = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+                          JSONObject json = new JSONObject(resp);
+                          String answer = json.getJSONArray("candidates").getJSONObject(0)
+                              .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text");
+                          runOnUiThread(() -> say(answer.trim()));
+                      } catch (Exception e) {
+                          runOnUiThread(() -> say("Gemini se jawab nahi aaya dost. Key ya model ka naam check karo. Ghalti: " + e.getMessage()));
+                      }
+                  }).start();
+              }
+              @Override protected void onDestroy() {
+                  if (tts != null) tts.shutdown();
+                  if (recognizer != null) recognizer.destroy();
+                  super.onDestroy();
+              }
+          }
+          EOF
+      - name: Build APK
+        run: gradle assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shahzaib-ai-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
